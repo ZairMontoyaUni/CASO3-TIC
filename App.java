@@ -45,57 +45,75 @@ public class App extends Thread {
             System.out.println("  - capacidad_max_buzon_entrega=" + cap_max_buzon_entrega);
             System.out.println();
 
-            // Barrier utilizada para sincronizar el comienzo de envío de mensajes por parte de los clientes
+            
             CyclicBarrier inicioBarrier = new CyclicBarrier(num_cliente_emisor);
-            /* Inicialización de los buzones compartidos entre productores, filtros, cuarentena y servidores. */
+            
             BuzonEntrada buzonEntrada = new BuzonEntrada(cap_max_buzon_entrada);
             BuzonCuarentena buzonCuarentena = new BuzonCuarentena();
             BuzonEntrega buzonEntrega = new BuzonEntrega(cap_max_buzon_entrega, num_servidores_entrega);
-            // Lanzamiento del hilo encargado de procesar mensajes en cuarentena
+            
             ManejadorCuarentena manejador = new ManejadorCuarentena(buzonCuarentena, buzonEntrega);
             manejador.start();
-            // Creación y lanzamiento de los hilos clientes
+            
             Thread[] hilos_clientes = new Thread[num_cliente_emisor];
             for (int i = 0; i < hilos_clientes.length; i++) {
                 hilos_clientes[i] = new ClienteEmisor(i, cant_mensajes_cliente, buzonEntrada, inicioBarrier);
                 hilos_clientes[i].start();
             }
 
-            // Creación y lanzamiento de los hilos filtros de spam
+            
             Thread[] hilos_filtros = new Thread[num_filtros_spam];
             for (int i = 0; i < hilos_filtros.length; i++) {
                 hilos_filtros[i] = new FiltroSpam(i, buzonEntrada, buzonCuarentena, buzonEntrega, num_cliente_emisor);
                 hilos_filtros[i].start();
             }
 
-            // Creación y lanzamiento de los hilos servidores de entrega
+            
             Thread[] hilos_servidores = new Thread[num_servidores_entrega];
             for (int i = 0; i < hilos_servidores.length; i++) {
                 hilos_servidores[i] = new ServidorEntrega(i, buzonEntrega);
                 hilos_servidores[i].start();
             }
 
-            // Espera activa del hilo principal hasta la terminación de todos los subprocesos
+            
             for (Thread hilos_cliente : hilos_clientes) {
                 hilos_cliente.join();
             }
             System.out.println("LOG: todos_clientes_finalizados=true");
 
+            
             for (Thread hilos_filtro : hilos_filtros) {
-                hilos_filtro.join();
+                hilos_filtro.join(5000); 
+                if (hilos_filtro.isAlive()) {
+                    hilos_filtro.interrupt();
+                    try { hilos_filtro.join(2000); } catch (InterruptedException ignored) {}
+                    System.out.println("LOG: filtro_forzado_a_finalizar=" + hilos_filtro.getName());
+                }
             }
             System.out.println("LOG: todos_filtros_finalizados=true");
 
-            manejador.join();
-            System.out.println("LOG: manejador_cuarentena_finalizado=true");
+        
+            manejador.join(5000);
+            if (manejador.isAlive()) {
+                manejador.interrupt();
+                try { manejador.join(2000); } catch (InterruptedException ignored) {}
+                System.out.println("LOG: manejador_cuarentena_forzado_a_finalizar=true");
+            } else {
+                System.out.println("LOG: manejador_cuarentena_finalizado=true");
+            }
 
+            
             for (Thread hilos_servidore : hilos_servidores) {
-                hilos_servidore.join();
+                hilos_servidore.join(5000);
+                if (hilos_servidore.isAlive()) {
+                    hilos_servidore.interrupt();
+                    try { hilos_servidore.join(2000); } catch (InterruptedException ignored) {}
+                    System.out.println("LOG: servidor_forzado_a_finalizar=" + hilos_servidore.getName());
+                }
             }
             System.out.println("LOG: todos_servidores_finalizados=true");
 
             System.out.println("RESULTADO: ejecucion_completada=OK");
-
         } catch (Exception e) {
             System.err.println("Error: " + e.getMessage());
             e.printStackTrace();
@@ -164,20 +182,22 @@ public class App extends Thread {
 
         public synchronized void depositar(Mensaje m) throws InterruptedException {
             while (mensajes.size() >= capacidadMaxima) {
-                System.out.println("ENTRADA: espera_por_espacio en buzonEntrada (size=" + mensajes.size() + ", capacidad=" + capacidadMaxima + ")");
+                System.out.println("[Buzón Entrega]: lleno - esperando espacio... (" 
+                   + Math.min(mensajes.size(), capacidadMaxima) + "/" 
+                   + capacidadMaxima + ")");
                 wait();
             }
             mensajes.add(m);
-            System.out.println("ENTRADA: depositado id=" + m.getId() + " tipo=" + m.getTipo() + " total=" + mensajes.size() + "/" + capacidadMaxima);
+            System.out.println("[Buzón Entrada]: depositado " + m.getId() + " (" + mensajes.size() + "/" + capacidadMaxima + ")");
             notifyAll();
         }
 
         public synchronized Mensaje extraer() throws InterruptedException {
             while (mensajes.isEmpty()) {
-                wait();
+                wait(1000);
             }
             Mensaje m = mensajes.remove(0);
-            System.out.println("ENTRADA: extraido id=" + m.getId() + " tipo=" + m.getTipo() + " quedan=" + mensajes.size() + "/" + capacidadMaxima);
+            System.out.println("[Buzón Entrada]: extraído " + m.getId() + " (" + mensajes.size() + "/" + capacidadMaxima + ")");
             notifyAll();
             return m;
         }
@@ -205,7 +225,7 @@ public class App extends Thread {
 
         public synchronized void depositar(Mensaje m) {
             mensajes.add(m);
-            System.out.println("CUARENTENA: depositado id=" + m.getId() + " tiempo=" + m.getTiempoCuarentena() + " total=" + mensajes.size());
+            System.out.println("[Buzón Cuarentena]: depositado " + m.getId() + " (tiempo=" + m.getTiempoCuarentena() + ")");
             notifyAll();
         }
 
@@ -249,16 +269,18 @@ public class App extends Thread {
 
         public synchronized void depositar(Mensaje m) throws InterruptedException {
             while (mensajes.size() >= capacidadMaxima) {
+                System.out.println("[Buzón Entrega]: lleno - esperando espacio... (" 
+                   + Math.min(mensajes.size(), capacidadMaxima) + "/" 
+                   + capacidadMaxima + ")");
                 wait();
             }
             mensajes.add(m);
-            System.out.println("ENTREGA: depositado id=" + m.getId() + " tipo=" + m.getTipo() + " total=" + mensajes.size() + "/" + capacidadMaxima);
-            notifyAll();
+            System.out.println("[Buzón Entrega]: depositado " + m.getId());
         }
 
         public synchronized Mensaje extraer() throws InterruptedException {
             while (mensajes.isEmpty() && !finEnviado) {
-                wait();
+                wait(1000);
             }
             
             if (mensajes.isEmpty() && finEnviado) {
@@ -266,12 +288,12 @@ public class App extends Thread {
             }
             
             Mensaje m = mensajes.remove(0);
-            System.out.println("ENTREGA: extraido id=" + m.getId() + " tipo=" + m.getTipo() + " quedan=" + mensajes.size() + "/" + capacidadMaxima);
+            System.out.println("[Buzón Entrega]: extraído " + m.getId());
             notifyAll();
             return m;
         }
 
-        // CAMBIO 2e: enviarFinATodos permite exceder capacidad para FINs (prioritarios)
+      
         public synchronized void enviarFinATodos() {
             if (!finEnviado) {
                 finEnviado = true;
@@ -279,7 +301,7 @@ public class App extends Thread {
                     Mensaje fin = new Mensaje(TipoMensaje.FIN, "FIN-SISTEMA-" + i);
                     mensajes.add(fin);
                 }
-                System.out.println("ENTREGA: fin_enviado=true servidores=" + numServidores);
+                System.out.println("[Buzón Entrega]: se enviaron FIN a " + numServidores + " servidores");
                 notifyAll();
             }
         }
@@ -306,13 +328,17 @@ public class App extends Thread {
         public void run() {
             try {
                 while (true) {
+                    if (Thread.interrupted()) {
+                        System.out.println("[Cuarentena]: manejador interrumpido - finalizando forzadamente.");
+                        break;
+                    }
                     synchronized(buzonCuarentena) {
                         while (buzonCuarentena.estaVacio() && !buzonCuarentena.finRecibido()) {
                             buzonCuarentena.wait(1000);
                         }
                         
                         if (buzonCuarentena.finRecibido() && buzonCuarentena.estaVacio()) {
-                            System.out.println("CUARENTENA: manejador_finalizado=true");
+                            System.out.println("[Cuarentena]: manejador finalizado");
                             break;
                         }
                     }
@@ -327,10 +353,10 @@ public class App extends Thread {
                         int numAleatorio = (int)(Math.random() * 21) + 1;
 
                         if (numAleatorio % 7 == 0) {
-                            System.out.println("CUARENTENA: mensaje_descartado id=" + m.getId() + " motivo=malicioso aleatorio=" + numAleatorio);
+                            System.out.println("[Cuarentena]: mensaje " + m.getId() + " descartado (malicioso)");
                             aRemover.add(m);
                         } else if (nuevoTiempo <= 0) {
-                            System.out.println("CUARENTENA: mensaje_aprobado id=" + m.getId() + " motivo=tiempo_agotado");
+                            System.out.println("[Cuarentena]: mensaje " + m.getId() + " aprobado (tiempo agotado)");
                             buzonEntrega.depositar(m);
                             aRemover.add(m);
                         }
@@ -341,7 +367,9 @@ public class App extends Thread {
                     }
                 }
             } catch (InterruptedException e) {
-                e.printStackTrace();
+                System.out.println("[Cuarentena]: manejador interrumpido - finalizando.");
+                Thread.currentThread().interrupt();
+                return;
             }
         }
     }
@@ -382,14 +410,14 @@ public class App extends Thread {
                     if (m.getTipo() == TipoMensaje.INICIO) {
                         synchronized(lock) {
                             contadorInicio++;
-                            System.out.println("FILTRO: idFiltro=" + idFiltro + " evento=INICIO recibido contadorInicio=" + contadorInicio + "/" + numClientesEsperados);
+                            System.out.println("[Filtro " + idFiltro + "]: recibió INICIO (" + contadorInicio + "/" + numClientesEsperados + ")");
                         }
-                        // reenviar la señal de inicio al buzón de entrega para que los servidores la reciban
+                        
                         buzonEntrega.depositar(m);
                     } else if (m.getTipo() == TipoMensaje.FIN) {
                         synchronized(lock) {
                             contadorFin++;
-                            System.out.println("FILTRO: idFiltro=" + idFiltro + " evento=FIN recibido contadorFin=" + contadorFin + "/" + numClientesEsperados);
+                            System.out.println("[Filtro " + idFiltro + "]: recibió FIN (" + contadorFin + "/" + numClientesEsperados + ")");
                             if (contadorFin == numClientesEsperados) {
                                 todosClientesTerminaron = true;
                             }
@@ -398,15 +426,15 @@ public class App extends Thread {
                         if (m.isEsSpam()) {
                             int tiempo = 10000 + (int)(Math.random() * 10001);
                             m.setTiempoCuarentena(tiempo);
-                            System.out.println("FILTRO: idFiltro=" + idFiltro + " evento=SPAM_detectado idMensaje=" + m.getId() + " tiempoCuarentena=" + tiempo);
+                            System.out.println("[Filtro " + idFiltro + "]: detectó SPAM en " + m.getId() + " (tiempo cuarentena: " + tiempo + ")");
                             buzonCuarentena.depositar(m);
                         } else {
-                            System.out.println("FILTRO: idFiltro=" + idFiltro + " evento=mensaje_valido idMensaje=" + m.getId());
+                            System.out.println("[Filtro " + idFiltro + "]: mensaje válido " + m.getId());
                             buzonEntrega.depositar(m);
                         }
                     }
 
-                    // CAMBIO 2c y 2g: Verificación atómica de todas las condiciones
+                    
                     if (todosClientesTerminaron) {
                         synchronized(lock) {
                             if (contadorFin == numClientesEsperados && 
@@ -417,26 +445,29 @@ public class App extends Thread {
                                 buzonEntrega.enviarFinATodos();
                                 buzonCuarentena.marcarFin();
                                 finEnviadoPorFiltro = true;
-                                System.out.println("FILTRO: idFiltro=" + idFiltro + " evento=FIN_final_enviado");
+                                System.out.println("[Filtro " + idFiltro + "]: FIN final enviado");
                             }
                         }
                         
                         synchronized(lock) {
                             if (finEnviadoPorFiltro) {
-                                System.out.println("FILTRO: idFiltro=" + idFiltro + " estado=finalizado");
+                                System.out.println("[Filtro " + idFiltro + "]: finalizado");
                                 break;
                             }
                         }
-                    }
+                    } System.out.println("[Filtro " + idFiltro + "]: finalizó ejecución normalmente.");
                 }
             } catch (InterruptedException e) {
-                e.printStackTrace();
+                
+                System.out.println("[Filtro " + idFiltro + "]: interrumpido - finalizando.");
+                Thread.currentThread().interrupt(); 
+                return; 
             }
         }
     }
 
-    // ======================== CLIENTE EMISOR ========================
-    // CAMBIO 2h: CyclicBarrier para sincronizar inicio de todos los clientes
+    
+  
     public static class ClienteEmisor extends Thread {
         private int idCliente;
         private int numMensajes;
@@ -453,37 +484,43 @@ public class App extends Thread {
         @Override
         public void run() {
             try {
-                // Enviar mensaje de INICIO
+                
                 Mensaje inicio = new Mensaje(TipoMensaje.INICIO, "Cliente-" + idCliente);
                 buzonEntrada.depositar(inicio);
-                System.out.println("Cliente " + idCliente + " INICIADO - esperando a otros clientes...");
+                System.out.println("[Cliente " + idCliente + "]: iniciado, esperando a otros clientes...");
 
-                // CAMBIO 2h: Esperar a que TODOS los clientes envíen INICIO
+                
                 barrier.await();
-                System.out.println("Cliente " + idCliente + " comenzando a generar mensajes (todos sincronizados)");
+                System.out.println("[Cliente " + idCliente + "]: comenzando a generar mensajes");
 
-                // Generar mensajes
+                
                 for (int i = 0; i < numMensajes; i++) {
                     String id = "Cliente-" + idCliente + "-Msg-" + i;
                     boolean esSpam = Math.random() < 0.5;
                     Mensaje correo = new Mensaje(id, esSpam);
                     buzonEntrada.depositar(correo);
+                    System.out.println("[Cliente " + idCliente + "]: produjo el Mensaje " + id);
                     Thread.sleep(10);
                 }
 
-                // Enviar mensaje de FIN
+                
                 Mensaje fin = new Mensaje(TipoMensaje.FIN, "Cliente-" + idCliente);
                 buzonEntrada.depositar(fin);
-                System.out.println("Cliente " + idCliente + " FINALIZADO");
+                System.out.println("[Cliente " + idCliente + "]: finalizado");
 
             } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                System.out.println("[Cliente " + idCliente + "]: interrumpido - finalizando.");
+                Thread.currentThread().interrupt();
+                return;
+            } else {
                 e.printStackTrace();
             }
         }
+        }
     }
 
-    // ======================== SERVIDOR ENTREGA ========================
-    // CAMBIO 2f: Detectar INICIO antes de procesar correos
+    
     public static class ServidorEntrega extends Thread {
         private int idServidor;
         private BuzonEntrega buzonEntrega;
@@ -498,37 +535,43 @@ public class App extends Thread {
         public void run() {
             try {
                 while (true) {
+                    if (Thread.interrupted()) {
+                        System.out.println("[Servidor " + idServidor + "]: interrumpido - finalizando forzadamente.");
+                        break;
+                    }
                     Mensaje m = buzonEntrega.extraer();
 
                     if (m == null) {
-                        System.out.println("[SERVIDOR-" + idServidor + "] Finalizado (buzón vacío y fin enviado)");
+                        System.out.println("[Servidor " + idServidor + "]: finalizado");
                         break;
                     }
 
-                    // CAMBIO 2f: Detectar INICIO
+                    
                     if (m.getTipo() == TipoMensaje.INICIO) {
                         iniciado = true;
-                        System.out.println("[SERVIDOR-" + idServidor + "] INICIADO (recibido mensaje INICIO)");
+                        System.out.println("[Servidor " + idServidor + "]: INICIADO (recibió mensaje INICIO)");
                         continue;
                     }
 
-                    // Detectar FIN
+                    
                     if (m.getTipo() == TipoMensaje.FIN) {
-                        System.out.println("[SERVIDOR-" + idServidor + "] Recibido FIN - Finalizando");
+                        System.out.println("[Servidor " + idServidor + "]: recibió FIN - finalizando");
                         break;
                     }
 
-                    // Procesar mensaje (decisión: procesamos aunque no haya INICIO aún)
+                    
                     if (!iniciado) {
-                        System.out.println("[SERVIDOR-" + idServidor + "] Procesando mensaje antes de INICIO: " + m.getId());
+                        System.out.println("[Servidor " + idServidor + "]: procesando " + m.getId());
                     }
 
                     int tiempoProceso = 50 + (int)(Math.random() * 100);
                     Thread.sleep(tiempoProceso);
-                    System.out.println("[SERVIDOR-" + idServidor + "] Procesado: " + m.getId() + " (tiempo: " + tiempoProceso + "ms)");
+                    System.out.println("[Servidor " + idServidor + "]: procesó " + m.getId() + " (tiempo: " + tiempoProceso + " ms)");
                 }
             } catch (InterruptedException e) {
-                e.printStackTrace();
+                System.out.println("[Servidor " + idServidor + "]: interrumpido - finalizando.");
+                Thread.currentThread().interrupt();
+                return;
             }
         }
     }
